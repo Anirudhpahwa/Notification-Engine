@@ -35,7 +35,10 @@ def process_event(event_id: str):
                 notification.status = "failed"
                 db.commit()
                 raise
-        
+
+        event.status = "processed"
+        db.commit()
+
         return {"status": "success", "event_id": event_id, "notifications": len(notifications)}
     finally:
         db.close()
