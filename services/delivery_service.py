@@ -19,17 +19,8 @@ def send_notification(db: Session, notification: Notification) -> bool:
         db.commit()
         return False
 
-    try:
-        success = channel.send(notification)
-        if success:
-            notification.status = "sent"
-            db.commit()
-            return True
-        else:
-            notification.status = "failed"
-            db.commit()
-            return False
-    except Exception as e:
-        notification.status = "failed"
-        db.commit()
-        return False
+    # errors are not caught here, so Celery can retry the task
+    success = channel.send(notification)
+    notification.status = "sent" if success else "failed"
+    db.commit()
+    return success

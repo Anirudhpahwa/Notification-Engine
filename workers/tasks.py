@@ -9,11 +9,12 @@ from app.utils.rate_limiter import allow_request
 
 @celery_app.task(
     name="process_event",
+    bind=True,
     autoretry_for=(Exception,),
-    retry_kwargs={"max_retries": 3, "countdown": 60},
+    max_retries=3,
     retry_backoff=True
 )
-def process_event(event_id: str):
+def process_event(self, event_id: str):
     """Process event, create notifications, and deliver them."""
     db = SessionLocal()
     try:
@@ -21,18 +22,28 @@ def process_event(event_id: str):
         if not event:
             return {"status": "error", "message": "Event not found"}
         
-        notifications = create_notifications_from_event(db, event)
-        
+        # reuse notifications on a retry, so no duplicates are created
+        notifications = db.query(Notification).filter(Notification.event_id == event.id).all()
+        if not notifications:
+            notifications = create_notifications_from_event(db, event)
+
         for notification in notifications:
-            if not allow_request(notification.user_id):
+            if notification.status != "pending":
+                continue
+
+            # count against the rate limit on the first attempt only
+            if self.request.retries == 0 and not allow_request(notification.user_id):
                 notification.status = "rate_limited"
                 db.commit()
                 continue
-            
+
             try:
                 send_notification(db, notification)
-            except Exception as e:
-                notification.status = "failed"
+            except Exception:
+                notification.retry_count = self.request.retries + 1
+                if self.request.retries >= self.max_retries:
+                    notification.status = "failed"
+                    event.status = "failed"
                 db.commit()
                 raise
 
